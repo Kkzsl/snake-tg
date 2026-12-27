@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Змейка</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    * {
+      box-sizing: border-box;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      padding: 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--tg-theme-bg-color, #111827);
+      color: var(--tg-theme-text-color, #f9fafb);
+      overflow: hidden;
+    }
+
+    .hud {
+      width: 100%;
+      max-width: 360px;
+      display: flex;
+      justify-content: space-between;
+      font-size: 16px;
+      font-weight: 600;
+    }
+
+    .board-wrap {
+      position: relative;
+      width: 100%;
+      max-width: 360px;
+      aspect-ratio: 1 / 1;
+      border-radius: 16px;
+      overflow: hidden;
+      background: var(--tg-theme-secondary-bg-color, #1f2937);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+    }
+
+    .overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      background: rgba(17, 24, 39, 0.82);
+      backdrop-filter: blur(4px);
+      text-align: center;
+      padding: 16px;
+    }
+
+    .overlay.hidden {
+      display: none;
+    }
+
+    .overlay h2 {
+      margin: 0;
+      font-size: 24px;
+    }
+
+    .overlay p {
+      margin: 0;
+      font-size: 15px;
+      opacity: 0.9;
+    }
+
+    .btn {
+      padding: 10px 20px;
+      border: none;
+      border-radius: 12px;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+      background: var(--tg-theme-button-color, #22c55e);
+      color: var(--tg-theme-button-text-color, #ffffff);
+    }
+
+    .btn.secondary {
+      background: transparent;
+      border: 1px solid var(--tg-theme-hint-color, #6b7280);
+      color: var(--tg-theme-text-color, #f9fafb);
+    }
+
+    .dpad {
+      display: grid;
+      grid-template-columns: repeat(3, 56px);
+      grid-template-rows: repeat(2, 48px);
+      gap: 8px;
+      margin-top: 4px;
+    }
+
+    .dpad button {
+      border: none;
+      border-radius: 12px;
+      font-size: 20px;
+      background: var(--tg-theme-secondary-bg-color, #1f2937);
+      color: var(--tg-theme-text-color, #f9fafb);
+      cursor: pointer;
+    }
+
+    .dpad button:active {
+      opacity: 0.7;
+    }
+
+    .dpad .up { grid-column: 2; grid-row: 1; }
+    .dpad .left { grid-column: 1; grid-row: 2; }
+    .dpad .down { grid-column: 2; grid-row: 2; }
+    .dpad .right { grid-column: 3; grid-row: 2; }
+  </style>
+</head>
+<body>
+  <div class="hud">
+    <span>Счёт: <span id="score">0</span></span>
+    <span>Рекорд: <span id="best">0</span></span>
+  </div>
+
+  <div class="board-wrap">
+    <canvas id="game" width="360" height="360"></canvas>
+
+    <div id="overlay" class="overlay">
+      <h2 id="overlayTitle">Змейка</h2>
+      <p id="overlayText">Свайпы, кнопки ниже или стрелки / WASD</p>
+      <button id="startBtn" class="btn">Играть</button>
+      <button id="sendBtn" class="btn secondary hidden">Отправить счёт в бот</button>
+    </div>
+  </div>
+
+  <div class="dpad">
+    <button class="up" data-dir="up">▲</button>
+    <button class="left" data-dir="left">◀</button>
+    <button class="down" data-dir="down">▼</button>
+    <button class="right" data-dir="right">▶</button>
+  </div>
+
+  <script>
+    const tg = window.Telegram?.WebApp;
+    if (tg) {
+      tg.ready();
+      tg.expand();
+    }
+
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+    const scoreEl = document.getElementById("score");
+    const bestEl = document.getElementById("best");
+    const overlay = document.getElementById("overlay");
+    const overlayTitle = document.getElementById("overlayTitle");
+    const overlayText = document.getElementById("overlayText");
+    const startBtn = document.getElementById("startBtn");
+    const sendBtn = document.getElementById("sendBtn");
+
+    const GRID = 18;
+    const CELL = canvas.width / GRID;
+    const BASE_SPEED = 135;
+
+    let snake = [];
+    let dir = { x: 1, y: 0 };
+    let nextDir = { x: 1, y: 0 };
+    let food = { x: 10, y: 10 };
+    let score = 0;
+    let best = Number(localStorage.getItem("snake_best") || 0);
+    let timer = null;
+    let running = false;
+
+    bestEl.textContent = best;
+
+    function haptic(type) {
+      if (!tg?.HapticFeedback) return;
+      if (type === "eat") tg.HapticFeedback.impactOccurred("light");
+      if (type === "over") tg.HapticFeedback.notificationOccurred("error");
+    }
+
+    function spawnFood() {
+      let candidate;
+      do {
+        candidate = {
+          x: Math.floor(Math.random() * GRID),
+          y: Math.floor(Math.random() * GRID),
+        };
+      } while (snake.some((s) => s.x === candidate.x && s.y === candidate.y));
+      food = candidate;
+    }
+
+    function resetGame() {
+      snake = [
+        { x: 5, y: 9 },
+        { x: 4, y: 9 },
+        { x: 3, y: 9 },
+      ];
+      dir = { x: 1, y: 0 };
+      nextDir = { x: 1, y: 0 };
+      score = 0;
+      scoreEl.textContent = "0";
+      spawnFood();
+      draw();
+    }
+
+    function setDirection(x, y) {
+      if (x === -dir.x && y === -dir.y) return;
+      nextDir = { x, y };
+    }
+
+    function draw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      // Лёгкая сетка
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.04)";
+      ctx.lineWidth = 1;
+      for (let i = 1; i < GRID; i++) {
+        ctx.beginPath();
+        ctx.moveTo(i * CELL, 0);
+        ctx.lineTo(i * CELL, canvas.height);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(0, i * CELL);
+        ctx.lineTo(canvas.width, i * CELL);
+        ctx.stroke();
+      }
+
+      // Еда
+      ctx.fillStyle = "#ef4444";
+      ctx.beginPath();
+      ctx.arc(
+        food.x * CELL + CELL / 2,
+        food.y * CELL + CELL / 2,
+        CELL * 0.38,
+        0,
+        Math.PI * 2
+      );
+      ctx.fill();
+
+      // Змейка
+      snake.forEach((part, index) => {
+        ctx.fillStyle = index === 0 ? "#4ade80" : "#16a34a";
+        const pad = 1.5;
+        ctx.beginPath();
+        ctx.roundRect(
+          part.x * CELL + pad,
+          part.y * CELL + pad,
+          CELL - pad * 2,
+          CELL - pad * 2,
+          5
+        );
+        ctx.fill();
+      });
+    }
+
+    function gameOver() {
+      running = false;
+      clearInterval(timer);
+      haptic("over");
+
+      if (score > best) {
+        best = score;
+        bestEl.textContent = best;
+        localStorage.setItem("snake_best", String(best));
+      }
+
+      overlayTitle.textContent = "Игра окончена";
+      overlayText.textContent = `Твой счёт: ${score}`;
+      startBtn.textContent = "Ещё раз";
+      sendBtn.classList.toggle("hidden", !tg || score === 0);
+      overlay.classList.remove("hidden");
+    }
+
+    function step() {
+      dir = nextDir;
+      const head = {
+        x: snake[0].x + dir.x,
+        y: snake[0].y + dir.y,
+      };
+
+      const hitWall = head.x < 0 || head.y < 0 || head.x >= GRID || head.y >= GRID;
+      const hitSelf = snake.some((s) => s.x === head.x && s.y === head.y);
+
+      if (hitWall || hitSelf) {
+        gameOver();
+        return;
+      }
+
+      snake.unshift(head);
+
+      if (head.x === food.x && head.y === food.y) {
+        score += 1;
+        scoreEl.textContent = score;
+        haptic("eat");
+        spawnFood();
+      } else {
+        snake.pop();
+      }
+
+      draw();
+    }
+
+    function startGame() {
+      resetGame();
+      running = true;
+      overlay.classList.add("hidden");
+      clearInterval(timer);
+      timer = setInterval(step, BASE_SPEED);
+    }
+
+    startBtn.addEventListener("click", startGame);
+
+    sendBtn.addEventListener("click", () => {
+      if (tg) {
+        tg.sendData(JSON.stringify({ game: "snake", score }));
+      }
+    });
+
+    // Управление с клавиатуры
+    window.addEventListener("keydown", (e) => {
+      if (!running) return;
+      const key = e.key.toLowerCase();
+      if (key === "arrowup" || key === "w") setDirection(0, -1);
+      if (key === "arrowdown" || key === "s") setDirection(0, 1);
+      if (key === "arrowleft" || key === "a") setDirection(-1, 0);
+      if (key === "arrowright" || key === "d") setDirection(1, 0);
+    });
+
+    // Экранные кнопки
+    document.querySelectorAll(".dpad button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (!running) return;
+        const d = btn.dataset.dir;
+        if (d === "up") setDirection(0, -1);
+        if (d === "down") setDirection(0, 1);
+        if (d === "left") setDirection(-1, 0);
+        if (d === "right") setDirection(1, 0);
+      });
+    });
+
+    // Свайпы на экране
+    let startX = 0;
+    let startY = 0;
+    canvas.addEventListener("touchstart", (e) => {
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+    }, { passive: true });
+
+    canvas.addEventListener("touchend", (e) => {
+      if (!running) return;
+      const dx = e.changedTouches[0].clientX - startX;
+      const dy = e.changedTouches[0].clientY - startY;
+      if (Math.abs(dx) < 20 && Math.abs(dy) < 20) return;
+
+      if (Math.abs(dx) > Math.abs(dy)) {
+        setDirection(dx > 0 ? 1 : -1, 0);
+      } else {
+        setDirection(0, dy > 0 ? 1 : -1);
+      }
+    }, { passive: true });
+
+    resetGame();
+  </script>
+</body>
+</html>
